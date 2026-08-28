@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BlockBuild - 3D Block Game</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Arial', sans-serif;
+            overflow: hidden;
+            background: #1a1a1a;
+        }
+        
+        #canvas {
+            display: block;
+            width: 100%;
+            height: 100vh;
+        }
+        
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 20px;
+            border-radius: 8px;
+            font-size: 14px;
+            min-width: 250px;
+        }
+        
+        #controls {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: white;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 20px;
+            border-radius: 8px;
+            text-align: center;
+            font-size: 14px;
+        }
+        
+        .color-picker {
+            display: flex;
+            gap: 10px;
+            margin-top: 10px;
+            flex-wrap: wrap;
+        }
+        
+        .color-btn {
+            width: 30px;
+            height: 30px;
+            border: 2px solid white;
+            cursor: pointer;
+            border-radius: 4px;
+            transition: transform 0.2s;
+        }
+        
+        .color-btn:hover {
+            transform: scale(1.1);
+        }
+        
+        .color-btn.active {
+            box-shadow: 0 0 10px rgba(255, 255, 255, 0.8);
+        }
+        
+        button {
+            background: #4CAF50;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            margin-top: 10px;
+            transition: background 0.3s;
+        }
+        
+        button:hover {
+            background: #45a049;
+        }
+        
+        .stat {
+            margin: 5px 0;
+        }
+    </style>
+</head>
+<body>
+    <div id="ui">
+        <h2>BlockBuild</h2>
+        <div class="stat">📍 Blocks Placed: <span id="blockCount">0</span></div>
+        <div class="stat">🎨 Current Color:</div>
+        <div class="color-picker">
+            <div class="color-btn active" data-color="#FF6B6B" style="background: #FF6B6B;"></div>
+            <div class="color-btn" data-color="#4ECDC4" style="background: #4ECDC4;"></div>
+            <div class="color-btn" data-color="#FFE66D" style="background: #FFE66D;"></div>
+            <div class="color-btn" data-color="#95E1D3" style="background: #95E1D3;"></div>
+            <div class="color-btn" data-color="#C7CEEA" style="background: #C7CEEA;"></div>
+            <div class="color-btn" data-color="#FFFFFF" style="background: #FFFFFF;"></div>
+        </div>
+        <button id="clearBtn">Clear All</button>
+    </div>
+    
+    <div id="controls">
+        <strong>Controls:</strong><br>
+        🖱️ Click to place block | Right-Click to delete | 🔄 Scroll to rotate camera<br>
+        ⬆️⬇️⬅️➡️ Move camera | W/A/S/D Rotate camera (W = pitch up, S = pitch down, A = yaw left, D = yaw right) — diagonal rotation supported when combining keys | SPACE to fly up
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script>
+        // Scene Setup
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        scene.fog = new THREE.Fog(0x87CEEB, 500, 1000);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 20, 30);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFShadowShadowMap;
+        document.body.appendChild(renderer.domElement);
+
+        // Lighting
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        directionalLight.position.set(100, 100, 100);
+        directionalLight.castShadow = true;
+        directionalLight.shadow.mapSize.width = 2048;
+        directionalLight.shadow.mapSize.height = 2048;
+        directionalLight.shadow.camera.left = -200;
+        directionalLight.shadow.camera.right = 200;
+        directionalLight.shadow.camera.top = 200;
+        directionalLight.shadow.camera.bottom = -200;
+        scene.add(directionalLight);
+
+        // Ground
+        const groundGeometry = new THREE.PlaneGeometry(200, 200);
+        const groundMaterial = new THREE.MeshLambertMaterial({ color: 0x8B7355 });
+        const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+        ground.rotation.x = -Math.PI / 2;
+        ground.receiveShadow = true;
+        scene.add(ground);
+
+        // Game Variables
+        let blocks = [];
+        let currentColor = '#FF6B6B';
+        const blockSize = 1;
+        const grid = 1;
+
+        // Raycaster for mouse picking
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+
+        // Camera Controls
+        const keys = {
+            ArrowUp: false,
+            ArrowDown: false,
+            ArrowLeft: false,
+            ArrowRight: false,
+            ' ': false,
+            'c': false,
+            w: false,
+            a: false,
+            s: false,
+            d: false
+        };
+
+        // Euler angle tracking for better camera rotation
+        let cameraEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+        const rotateSpeed = 0.05; // radians per frame
+
+        document.addEventListener('keydown', (e) => {
+            // normalize single-character keys to lowercase so both "w" and "W" work
+            const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+            if (key in keys) keys[key] = true;
+        });
+
+        document.addEventListener('keyup', (e) => {
+            const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+            if (key in keys) keys[key] = false;
+        });
+
+        // Mouse Events
+        document.addEventListener('click', (event) => {
+            if (event.target.id === 'canvas' || event.target === renderer.domElement) {
+                mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+                mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+
+                raycaster.setFromCamera(mouse, camera);
+
+                const intersects = raycaster.intersectObjects(scene.children);
+                
+                for (let i = 0; i < intersects.length; i++) {
+                    const obj = intersects[i].object;
+                    if (obj !== ground && obj.userData.isBlock) {
+                        // Place block above clicked block
+                        const pos = obj.position;
+                        placeBlock(
+                            Math.round(pos.x / grid) * grid,
+                            Math.round((pos.y + blockSize) / grid) * grid,
+                            Math.round(pos.z / grid) * grid
+                        );
+                        return;
+                    }
+                }
+
+                // Place on ground
+                const point = intersects[0]?.point;
+                if (point) {
+                    placeBlock(
+                        Math.round(point.x / grid) * grid,
+                        blockSize / 2,
+                        Math.round(point.z / grid) * grid
+                    );
+                }
+            }
+        });
+
+        document.addEventListener('contextmenu', (event) => {
+            event.preventDefault();
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(scene.children);
+
+            for (let i = 0; i < intersects.length; i++) {
+                const obj = intersects[i].object;
+                if (obj !== ground && obj.userData.isBlock) {
+                    scene.remove(obj);
+                    blocks = blocks.filter(b => b !== obj);
+                    updateBlockCount();
+                    return;
+                }
+            }
+        });
+
+        // Color Selection
+        document.querySelectorAll('.color-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.color-btn').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                currentColor = btn.dataset.color;
+            });
+        });
+
+        // Clear Button
+        document.getElementById('clearBtn').addEventListener('click', () => {
+            blocks.forEach(block => scene.remove(block));
+            blocks = [];
+            updateBlockCount();
+        });
+
+        // Place Block Function
+        function placeBlock(x, y, z) {
+            const geometry = new THREE.BoxGeometry(blockSize, blockSize, blockSize);
+            const material = new THREE.MeshPhongMaterial({ color: currentColor });
+            const block = new THREE.Mesh(geometry, material);
+            
+            block.position.set(x, y, z);
+            block.castShadow = true;
+            block.receiveShadow = true;
+            block.userData.isBlock = true;
+            
+            scene.add(block);
+            blocks.push(block);
+            updateBlockCount();
+        }
+
+        // Update Block Count
+        function updateBlockCount() {
+            document.getElementById('blockCount').textContent = blocks.length;
+        }
+
+        // Camera Movement / Rotation
+        function updateCamera() {
+            const speed = 0.5;
+
+            // Arrow keys: forward/back on Z and left/right on X (keeps previous behavior)
+            if (keys['ArrowUp']) camera.position.z -= speed;
+            if (keys['ArrowDown']) camera.position.z += speed;
+            if (keys['ArrowLeft']) camera.position.x -= speed;
+            if (keys['ArrowRight']) camera.position.x += speed;
+
+            // WASD: Rotate camera with improved gimbal lock prevention
+            // W = pitch up, S = pitch down, A = yaw left, D = yaw right
+            let yawDelta = 0;
+            let pitchDelta = 0;
+
+            if (keys['a']) yawDelta += rotateSpeed;
+            if (keys['d']) yawDelta -= rotateSpeed;
+            if (keys['w']) pitchDelta -= rotateSpeed;
+            if (keys['s']) pitchDelta += rotateSpeed;
+
+            if (yawDelta !== 0 || pitchDelta !== 0) {
+                // Use Euler angles with YXZ order to avoid gimbal lock
+                cameraEuler.setFromQuaternion(camera.quaternion);
+                cameraEuler.order = 'YXZ';
+                
+                cameraEuler.setY(cameraEuler.y + yawDelta);
+                cameraEuler.setX(cameraEuler.x + pitchDelta);
+                
+                // Clamp pitch to avoid flipping (keep between -89 and +89 degrees)
+                const maxPitch = Math.PI / 2 - 0.1;
+                cameraEuler.x = Math.max(-maxPitch, Math.min(maxPitch, cameraEuler.x));
+                
+                camera.quaternion.setFromEuler(cameraEuler);
+            }
+
+            // Space and C: Move vertically (additive)
+            if (keys[' ']) camera.position.y += speed;
+            if (keys['c']) camera.position.y -= speed;
+        }
+
+        // Handle Window Resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // Mouse Wheel Zoom
+        document.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            camera.position.z += e.deltaY * 0.01;
+            camera.position.z = Math.max(5, Math.min(100, camera.position.z));
+        }, { passive: false });
+
+        // Animation Loop
+        function animate() {
+            requestAnimationFrame(animate);
+            updateCamera();
+            renderer.render(scene, camera);
+        }
+
+        animate();
+    </script>
+</body>
+</html>
